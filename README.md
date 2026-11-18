@@ -126,6 +126,19 @@ val client = MqttClient("test.mosquitto.org", 1883) {
 }
 ```
 
+### Broker compatibility
+
+For brokers that reject user properties on acknowledgments, such as
+[Azure Event Grid](https://learn.microsoft.com/en-us/azure/event-grid/mqtt-support#mqtt-v5-current-limitations),
+use `responsePacketModifier` to adjust outgoing PUBACK/PUBREC/PUBREL/PUBCOMP packets, including retransmissions,
+before they are sent. PUBLISH packets are not affected:
+
+```kotlin
+val client = MqttClient("test.mosquitto.org", 1883) {
+    responsePacketModifier = { it.copy(userProperties = UserProperties.EMPTY) }
+}
+```
+
 ## Using in your project
 
 Make sure that you have `mavenCentral()` in the list of repositories:
