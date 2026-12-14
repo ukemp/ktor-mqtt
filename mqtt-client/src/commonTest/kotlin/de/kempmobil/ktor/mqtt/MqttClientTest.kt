@@ -8,8 +8,10 @@ import dev.mokkery.answering.returns
 import dev.mokkery.matcher.any
 import dev.mokkery.matcher.ofType
 import dev.mokkery.verify.VerifyMode
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -19,6 +21,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.*
 import kotlin.time.Clock
 import kotlin.time.Duration
@@ -135,6 +141,33 @@ class MqttClientTest {
         val state = client.connectionState.first()
         assertIs<Connected>(state)
         assertEquals(connack, state.connack)
+    }
+
+    @Test
+    fun `connect succeeds when the dispatcher is busy while the client is created`() = runTest {
+        // An engine that does not replay packets, like DefaultEngine, and a dispatcher that runs the coroutines
+        // started by the constructor only after the CONNACK was emitted.
+        val results = MutableSharedFlow<Result<Packet>>()
+        val dispatcher = HoldingDispatcher()
+        val connack = Connack(isSessionPresent = false, reason = Success)
+        val connection = mock<MqttEngine> {
+            every { connected } returns connectionState
+            every { packetResults } returns results
+        }
+        everySuspend { connection.start() } returns Result.success(Unit)
+        everySuspend { connection.send(ofType<Connect>()) } calls {
+            results.emit(Result.success(connack))
+            dispatcher.release()
+            Result.success(Unit)
+        }
+        connectionState.emit(true)
+
+        dispatcher.hold()
+        val client = createClient(connection, dispatcher = dispatcher)
+        dispatcher.pass()
+        val result = client.connect()
+
+        assertEquals(connack, result.getOrNull())
     }
 
     @Test
@@ -621,13 +654,44 @@ class MqttClientTest {
     private fun createClient(
         connection: MqttEngine,
         id: String? = null,
-        ackTimeout: Duration = 100.milliseconds
+        ackTimeout: Duration = 100.milliseconds,
+        dispatcher: CoroutineDispatcher = Dispatchers.Default
     ): MqttClient {
         val config = buildConfig(DefaultEngineFactory("", 0)) {
             connection { }
             ackMessageTimeout = ackTimeout
             clientId = id ?: ""
+            this.dispatcher = dispatcher
         }
         return MqttClient(config, connection, session)
+    }
+}
+
+/**
+ * Dispatches to [Dispatchers.Default], except between [hold] and [pass]: blocks dispatched in that period are kept
+ * back until [release] is called. Simulates a dispatcher which is too busy to run a coroutine right away.
+ */
+@OptIn(ExperimentalAtomicApi::class)
+private class HoldingDispatcher : CoroutineDispatcher() {
+
+    private val holding = AtomicBoolean(false)
+    private val held = AtomicReference<List<Pair<CoroutineContext, Runnable>>>(emptyList())
+
+    fun hold() = holding.store(true)
+
+    fun pass() = holding.store(false)
+
+    fun release() {
+        held.exchange(emptyList()).forEach { (context, block) -> Dispatchers.Default.dispatch(context, block) }
+    }
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        if (holding.load()) {
+            do {
+                val blocks = held.load()
+            } while (!held.compareAndSet(blocks, blocks + (context to block)))
+        } else {
+            Dispatchers.Default.dispatch(context, block)
+        }
     }
 }
