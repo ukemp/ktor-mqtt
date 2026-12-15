@@ -147,7 +147,11 @@ public class MqttClient internal constructor(
     private val publishReceivedPackets = mutableMapOf<UShort, Pubrec>()
 
     init {
-        scope.launch {
+        // Start undispatched, so that the subscription to the engine's packets exists when the constructor
+        // returns. The engine does not replay packets: with a dispatched start, a packet that arrives before the
+        // dispatcher has run this coroutine (typically the CONNACK of a connect() called right after
+        // construction) would be lost and connect() would fail with a timeout.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             engine.packetResults.collect { result ->
                 handlePacketResult(result)
             }
