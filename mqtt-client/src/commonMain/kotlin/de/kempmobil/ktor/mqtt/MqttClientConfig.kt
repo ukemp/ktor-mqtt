@@ -8,7 +8,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.io.bytestring.ByteString
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.ExperimentalTime
 
 
 /**
@@ -72,7 +71,6 @@ public fun <T : MqttEngineConfig> buildConfig(
  * @property sessionStoreProvider factory method for creating an instance of [SessionStore], defaults to create an [InMemorySessionStore]
  */
 @MqttDslMarker
-@OptIn(ExperimentalTime::class)
 @Suppress("MemberVisibilityCanBePrivate")
 public class MqttClientConfigBuilder<out T : MqttEngineConfig>(
     private val engineFactory: MqttEngineFactory<T>
